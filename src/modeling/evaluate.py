@@ -127,6 +127,51 @@ def _safe_ratio(numerator: float, denominator: float) -> float:
     return float(numerator / denominator) if denominator > 0.0 else 0.0
 
 
+def _compute_threshold_counts_and_rates(
+    y_true_arr: npt.NDArray[np.int64],
+    y_prob_arr: npt.NDArray[np.float64],
+    threshold_f: float,
+) -> dict[str, float | int]:
+    """Compute confusion-matrix counts and thresholded classification rates."""
+    y_pred = (y_prob_arr >= threshold_f).astype(np.int64)
+    tn_raw, fp_raw, fn_raw, tp_raw = confusion_matrix(
+        y_true_arr,
+        y_pred,
+        labels=[0, 1],
+    ).ravel()
+    tn, fp, fn, tp = int(tn_raw), int(fp_raw), int(fn_raw), int(tp_raw)
+
+    precision = _safe_ratio(float(tp), float(tp + fp))
+    recall = _safe_ratio(float(tp), float(tp + fn))
+    specificity = _safe_ratio(float(tn), float(tn + fp))
+    f1 = _safe_ratio(float(2 * tp), float(2 * tp + fp + fn))
+    balanced_accuracy = 0.5 * (recall + specificity)
+    return {
+        "threshold": threshold_f,
+        "f1": f1,
+        "precision": precision,
+        "recall": recall,
+        "specificity": specificity,
+        "balanced_accuracy": balanced_accuracy,
+        "tn": tn,
+        "fp": fp,
+        "fn": fn,
+        "tp": tp,
+    }
+
+
+def _compute_single_recording_window_stats(
+    y_true: npt.NDArray[np.int64],
+    y_prob: npt.NDArray[np.float64],
+    threshold: float,
+) -> dict[str, Any]:
+    """Compute Window metrics for one Recording, handling single-class edge cases."""
+    if np.unique(y_true).size >= _REQUIRED_CLASSES:
+        return dict(compute_window_metrics(y_true, y_prob, threshold=threshold).to_dict())
+    stats = _compute_threshold_counts_and_rates(y_true, y_prob, float(threshold))
+    return {"pr_auc": None, "roc_auc": None, **stats}
+
+
 def compute_window_metrics(
     y_true: npt.ArrayLike,
     y_prob: npt.ArrayLike,
@@ -168,38 +213,24 @@ def compute_window_metrics(
     if np.unique(y_true_arr).size < _REQUIRED_CLASSES:
         raise ValueError("y_true must contain both negative (0) and positive (1) classes.")
 
-    y_pred = (y_prob_arr >= threshold_f).astype(np.int64)
-    tn_raw, fp_raw, fn_raw, tp_raw = confusion_matrix(
-        y_true_arr,
-        y_pred,
-        labels=[0, 1],
-    ).ravel()
-    tn, fp, fn, tp = int(tn_raw), int(fp_raw), int(fn_raw), int(tp_raw)
-
-    precision = _safe_ratio(float(tp), float(tp + fp))
-    recall = _safe_ratio(float(tp), float(tp + fn))
-    specificity = _safe_ratio(float(tn), float(tn + fp))
-    f1 = _safe_ratio(float(2 * tp), float(2 * tp + fp + fn))
-    balanced_accuracy = 0.5 * (recall + specificity)
-
+    rates = _compute_threshold_counts_and_rates(y_true_arr, y_prob_arr, threshold_f)
     pr_auc = float(average_precision_score(y_true_arr, y_prob_arr))
     roc_auc = float(roc_auc_score(y_true_arr, y_prob_arr))
 
     return WindowMetrics(
-        threshold=threshold_f,
+        threshold=float(rates["threshold"]),
         pr_auc=pr_auc,
         roc_auc=roc_auc,
-        f1=f1,
-        precision=precision,
-        recall=recall,
-        specificity=specificity,
-        balanced_accuracy=balanced_accuracy,
-        tn=tn,
-        fp=fp,
-        fn=fn,
-        tp=tp,
+        f1=float(rates["f1"]),
+        precision=float(rates["precision"]),
+        recall=float(rates["recall"]),
+        specificity=float(rates["specificity"]),
+        balanced_accuracy=float(rates["balanced_accuracy"]),
+        tn=int(rates["tn"]),
+        fp=int(rates["fp"]),
+        fn=int(rates["fn"]),
+        tp=int(rates["tp"]),
     )
-
 
 
 @dataclass(frozen=True)
@@ -490,6 +521,82 @@ def evaluate_recording_ahi(
         severity_accuracy=severity_accuracy,
     )
 
+
+def compute_per_recording_breakdown(
+    split_data: SplitData,
+    probs_by_mode: Mapping[str, npt.NDArray[np.float64]],
+    thresholds_by_mode: Mapping[str, float],
+    ahi_by_mode: Mapping[str, RecordingAHIEvaluation],
+    primary_mode: str = "smoothed",
+) -> list[dict[str, Any]]:
+    """Build per-Recording F1, PR-AUC, and AHI breakdowns across probability modes.
+
+    Args:
+        split_data: Evaluated ``SplitData`` containing ground-truth labels and ``recording_ids``.
+        probs_by_mode: Mapping from mode name (e.g., ``'raw'``, ``'smoothed'``) to 1D probabilities.
+        thresholds_by_mode: Mapping from mode name to decision threshold.
+        ahi_by_mode: Mapping from mode name to ``RecordingAHIEvaluation``.
+        primary_mode: Mode whose metrics populate top-level convenience fields per Recording.
+
+    Returns:
+        List of JSON-serializable per-Recording breakdown dictionaries sorted by Recording ID.
+    """
+    if primary_mode not in ahi_by_mode:
+        raise ValueError(f"primary_mode {primary_mode!r} missing from ahi_by_mode.")
+
+    rec_ids = np.asarray([str(rid) for rid in split_data.recording_ids], dtype=object)
+    rows_by_mode: dict[str, dict[str, RecordingAHIRow]] = {
+        mode: {row.recording_id: row for row in eval_obj.rows}
+        for mode, eval_obj in ahi_by_mode.items()
+    }
+
+    breakdown: list[dict[str, Any]] = []
+    for primary_row in ahi_by_mode[primary_mode].rows:
+        rec_id = primary_row.recording_id
+        mask = rec_ids == rec_id
+        rec_y = split_data.y[mask]
+
+        mode_payloads: dict[str, dict[str, Any]] = {}
+        for mode_name in ahi_by_mode:
+            mode_row = rows_by_mode[mode_name][rec_id]
+            mode_row_dict = mode_row.to_dict()
+            win_stats = _compute_single_recording_window_stats(
+                rec_y,
+                probs_by_mode[mode_name][mask],
+                thresholds_by_mode[mode_name],
+            )
+            mode_payloads[mode_name] = {
+                **win_stats,
+                "pred_pos_windows": int(mode_row.pred_pos_windows),
+                "pred_ahi": float(mode_row.pred_ahi),
+                "pred_severity_tier": int(mode_row.pred_severity_tier),
+                "pred_severity_label": mode_row_dict["pred_severity_label"],
+            }
+
+        primary_payload = mode_payloads[primary_mode]
+        primary_row_dict = primary_row.to_dict()
+        breakdown.append(
+            {
+                "recording_id": rec_id,
+                "n_windows": int(primary_row.n_windows),
+                "sleep_hours": float(primary_row.sleep_hours),
+                "true_pos_windows": int(primary_row.true_pos_windows),
+                "true_ahi": float(primary_row.true_ahi),
+                "true_severity_tier": int(primary_row.true_severity_tier),
+                "true_severity_label": primary_row_dict["true_severity_label"],
+                "pred_pos_windows": primary_payload["pred_pos_windows"],
+                "pred_ahi": primary_payload["pred_ahi"],
+                "pred_severity_tier": primary_payload["pred_severity_tier"],
+                "pred_severity_label": primary_payload["pred_severity_label"],
+                "f1": primary_payload["f1"],
+                "pr_auc": primary_payload["pr_auc"],
+                "roc_auc": primary_payload["roc_auc"],
+                "precision": primary_payload["precision"],
+                "recall": primary_payload["recall"],
+                **mode_payloads,
+            }
+        )
+    return breakdown
 
 
 def _top_ranked_indices(
@@ -970,11 +1077,12 @@ def generate_evaluation_plots(
     ahi_eval_by_split: Mapping[str, RecordingAHIEvaluation],
     feature_importance: FeatureImportanceResult,
     config: Mapping[str, Any],
+    figures_dir: str | Path | None = None,
 ) -> dict[str, Path]:
-    """Generate and save all 4 clinical evaluation PNG figures to ``outputs/figures/``.
+    """Generate and save all 4 clinical evaluation PNG figures to ``figures_dir`` (default ``outputs/figures/``).
 
     Produces:
-        1. ``pr_roc_curves.png``: Logistic Regression vs. XGBoost PR & ROC curves on ``test``.
+        1. ``pr_roc_curves.png``: Side-by-side PR & ROC curves on ``test``.
         2. ``confusion_matrices.png``: ``test`` Window-level confusion matrices for both models.
         3. ``ahi_predicted_vs_true.png``: Recording-level predicted vs. true AHI across
            ``val`` and ``test`` with clinical severity zones.
@@ -982,12 +1090,14 @@ def generate_evaluation_plots(
 
     Args:
         y_test: Ground-truth binary Window labels for ``test``.
-        logreg_plot_data: ``ModelPlotData`` for Logistic Regression on ``test``.
-        xgb_plot_data: ``ModelPlotData`` for XGBoost on ``test``.
+        logreg_plot_data: ``ModelPlotData`` for the first/comparison model on ``test``.
+        xgb_plot_data: ``ModelPlotData`` for the primary XGBoost model on ``test``.
         ahi_eval_by_split: Mapping from split name (e.g., ``'val'``, ``'test'``) to
             ``RecordingAHIEvaluation``.
         feature_importance: ``FeatureImportanceResult`` from ``compute_feature_importance``.
         config: Pipeline configuration dictionary loaded from ``config.yaml``.
+        figures_dir: Optional output directory override. Defaults to
+            ``resolve_figures_dir(config)`` when ``None``.
 
     Returns:
         Dictionary mapping plot keys (``'pr_roc_curves'``, ``'confusion_matrices'``,
@@ -1030,32 +1140,32 @@ def generate_evaluation_plots(
     moderate_thresh = float(split_cfg["ahi_moderate_threshold"])
     severe_thresh = float(split_cfg["ahi_severe_threshold"])
 
-    figures_dir = resolve_figures_dir(config)
-    figures_dir.mkdir(parents=True, exist_ok=True)
+    resolved_figures_dir = Path(figures_dir) if figures_dir is not None else resolve_figures_dir(config)
+    resolved_figures_dir.mkdir(parents=True, exist_ok=True)
 
     return {
         "pr_roc_curves": _plot_pr_roc_curves(
             y_test=y_test_arr,
             models=models_pair,
-            output_path=figures_dir / "pr_roc_curves.png",
+            output_path=resolved_figures_dir / "pr_roc_curves.png",
             dpi=dpi,
         ),
         "confusion_matrices": _plot_confusion_matrices(
             models=models_pair,
-            output_path=figures_dir / "confusion_matrices.png",
+            output_path=resolved_figures_dir / "confusion_matrices.png",
             dpi=dpi,
         ),
         "ahi_predicted_vs_true": _plot_ahi_predicted_vs_true(
             ahi_eval_by_split=ahi_eval_by_split,
             moderate_thresh=moderate_thresh,
             severe_thresh=severe_thresh,
-            output_path=figures_dir / "ahi_predicted_vs_true.png",
+            output_path=resolved_figures_dir / "ahi_predicted_vs_true.png",
             dpi=dpi,
         ),
         "feature_importance": _plot_feature_importance(
             feature_importance=feature_importance,
             top_n=top_n,
-            output_path=figures_dir / "feature_importance.png",
+            output_path=resolved_figures_dir / "feature_importance.png",
             dpi=dpi,
         ),
     }

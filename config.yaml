@@ -252,6 +252,11 @@ modeling_v2:
       enabled: true
       min_gain_fraction: 0.001
       top_k: null
+      prelim_n_estimators: 100
+      prelim_max_depth: 4
+      prelim_learning_rate: 0.05
+      prelim_subsample: 0.8
+      prelim_colsample_bytree: 0.8
   xgboost:
     n_trials: 40
     early_stopping_rounds: 50
