@@ -179,3 +179,102 @@ modeling:
     top_n_features: 20
     permutation_repeats: 10
     figure_dpi: 150
+
+modeling_v2:
+  paths:
+    model_dir: "outputs/models"
+    figures_dir: "outputs/figures_v2"
+    report_path: "outputs/eval_report_v2.json"
+    trials_path: "outputs/xgb_v2_trials.json"
+    xgb_model_filename: "xgb_v2_best.json"
+    v1_report_path: "outputs/eval_report.json"
+  features:
+    norm_feature_prefixes:
+      - "ecg_"
+      - "hr_"
+      - "rr_"
+      - "sdnn"
+      - "rmssd"
+      - "edr_"
+      - "vlf_"
+      - "lf_"
+      - "hf_"
+      - "spo2_"
+      - "pulse_"
+      - "flow_"
+      - "sum_"
+      - "ribcage_"
+      - "abdo_"
+      - "rib_abdo_"
+      - "sound_"
+      - "eog_"
+      - "emg_"
+    norm_features: []
+    norm_exclude_features:
+      - "spo2_time_below_90"
+      - "spo2_ods_3pct"
+      - "rib_abdo_corr"
+      - "flow_sum_corr"
+      - "eog_corr"
+    temporal_feature_prefixes: []
+    temporal_features:
+      - "flow_iqr__rec_z"
+      - "flow_rms__rec_z"
+      - "flow_ptp__rec_z"
+      - "flow_resp_band_power__rec_z"
+      - "sum_iqr__rec_z"
+      - "sum_ptp__rec_z"
+      - "sum_resp_band_power__rec_z"
+      - "ribcage_iqr__rec_z"
+      - "abdo_iqr__rec_z"
+      - "abdo_ptp__rec_z"
+      - "spo2_min__rec_z"
+      - "spo2_mean__rec_z"
+      - "spo2_ptp__rec_z"
+      - "spo2_drop_from_baseline__rec_z"
+      - "spo2_lag_min__rec_z"
+      - "spo2_lag_drop__rec_z"
+      - "spo2_ods_3pct"
+      - "pulse_mean__rec_z"
+      - "hr_mean__rec_z"
+      - "hr_std__rec_z"
+      - "sdnn__rec_z"
+      - "rmssd__rec_z"
+      - "vlf_power__rec_z"
+      - "lf_hf_ratio__rec_z"
+    lag_offsets: [-2, -1, 1, 2]
+    rolling_windows: [3, 5]
+    robust_z_clip: 10.0
+    iqr_epsilon: 1.0e-6
+    include_sleep_stage: true
+    sleep_stage_values: [1, 2, 3, 4, 5, 8]
+    pruning:
+      enabled: true
+      min_gain_fraction: 0.001
+      top_k: null
+  xgboost:
+    n_trials: 40
+    early_stopping_rounds: 50
+    n_estimators_max: 1000
+    eval_metric: "aucpr"
+    tree_method: "hist"
+    n_jobs: -1
+    recording_balanced_weights: true
+    param_distributions:
+      max_depth: [3, 4, 5]
+      learning_rate: [0.01, 0.03, 0.05, 0.08]
+      subsample: [0.6, 0.7, 0.8, 0.9]
+      colsample_bytree: [0.3, 0.4, 0.5, 0.6, 0.7]
+      min_child_weight: [5, 10, 20, 30, 50]
+      reg_alpha: [0.1, 0.5, 1.0, 2.0, 5.0, 10.0]
+      reg_lambda: [2.0, 5.0, 10.0, 20.0, 50.0]
+      gamma: [0.1, 0.5, 1.0, 2.0, 5.0]
+      scale_pos_weight: [1.0, 1.5, 2.0, 2.5, 3.0]
+  postprocessing:
+    smoothing_kernels:
+      - [1.0]
+      - [0.2, 0.6, 0.2]
+      - [0.25, 0.5, 0.25]
+      - [0.1, 0.2, 0.4, 0.2, 0.1]
+    threshold_grid_steps: 999
+    objective: "f1"
