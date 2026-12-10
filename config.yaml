@@ -126,3 +126,56 @@ splitting:
   test_ratio: 0.15
   ahi_moderate_threshold: 15.0
   ahi_severe_threshold: 30.0
+
+modeling:
+  paths:
+    model_dir: "outputs/models"
+    figures_dir: "outputs/figures"
+    report_path: "outputs/eval_report.json"
+    trials_path: "outputs/xgb_trials.json"
+    logreg_model_filename: "logreg_baseline.joblib"
+    xgb_model_filename: "xgb_best.json"
+  dataset:
+    expected_feature_count: 88
+    metadata_columns:
+      - "recording_id"
+      - "window_idx"
+      - "start_sec"
+      - "end_sec"
+      - "sleep_stage"
+      - "is_wake"
+      - "overlap_sec"
+      - "label"
+    required_splits:
+      - "train"
+      - "val"
+      - "test"
+  logistic_regression:
+    C: 1.0
+    max_iter: 1000
+    class_weight: "balanced"
+    solver: "lbfgs"
+  xgboost:
+    n_trials: 40
+    early_stopping_rounds: 50
+    n_estimators_max: 1000
+    eval_metric: "aucpr"
+    tree_method: "hist"
+    n_jobs: -1
+    param_distributions:
+      max_depth: [3, 4, 5, 6, 7]
+      learning_rate: [0.01, 0.03, 0.05, 0.08, 0.1, 0.15]
+      subsample: [0.6, 0.7, 0.8, 0.9, 1.0]
+      colsample_bytree: [0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+      min_child_weight: [1, 3, 5, 10, 15]
+      reg_alpha: [0.0, 0.01, 0.1, 1.0, 5.0]
+      reg_lambda: [0.5, 1.0, 2.0, 5.0, 10.0]
+      gamma: [0.0, 0.1, 0.5, 1.0, 2.0]
+      scale_pos_weight: [1.0, 1.5, 2.0, 2.5, 3.0, 3.5]
+  calibration:
+    threshold_grid_steps: 999
+    objective: "f1"
+  evaluation:
+    top_n_features: 20
+    permutation_repeats: 10
+    figure_dpi: 150
